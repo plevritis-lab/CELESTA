@@ -1898,33 +1898,68 @@ CalculateIndexCellProb <- function(current_cell_prob,
                                    cell_type_num,
                                    unassigned_cells,
                                    round) {
-  # This function uses mean field estimation to calculate the probability
-  # For each cell, a probability is calculated for each cell type to check
-  current_cell_prob_list <- current_cell_prob[, cell_type_num]
 
-  # all cells * cell_type_num
+  # all cells × candidate types (keep 2D)
+  current_cell_prob_list <- current_cell_prob[, cell_type_num, drop = FALSE]   
   u <- current_cell_prob_list
-  # all cells
-  current_cell_type_assignment <- current_cell_type_assignment[, round]
+  current_cell_type_assignment <- current_cell_type_assignment[, round, drop = FALSE]  
 
-  for (i in 1:length(unassigned_cells)) {
-    cell_ID_to_check <- unassigned_cells[i]
-    u_i <- numeric(length = length(cell_type_num))
-    number_of_nb <- lengths(nb_cell_type[i, ])
+  n_types <- ncol(current_cell_prob_list)                                      
+  n_cells <- nrow(current_cell_prob_list)                                      
 
-    for (j in 1:length(number_of_nb)) {
-      current_same_type_nb <- unlist(nb_cell_type[i, j][[1]])
-      u_i[j] <- exp(
-        current_scoring_matrix[cell_ID_to_check, cell_type_num[j]]
-      ) *
-        exp(current_beta[i, j] *
-          sum(current_cell_prob_list[current_same_type_nb, j]))
+  # Shape beta to [n_cells × n_types] (accept vector or matrix)               
+  if (is.null(dim(current_beta))) {
+    beta_mat <- matrix(rep_len(as.numeric(current_beta), n_cells),
+                       nrow = n_cells, ncol = n_types)
+  } else {
+    beta_mat <- as.matrix(current_beta)
+    if (nrow(beta_mat) != n_cells || ncol(beta_mat) != n_types) {
+      beta_mat <- matrix(rep_len(beta_mat, n_cells * n_types),
+                         nrow = n_cells, ncol = n_types)
     }
-    u[cell_ID_to_check, ] <- u_i / sum(u_i)
   }
-  print("Updating cell probability done.")
-  return(u)
+
+  for (i in seq_along(unassigned_cells)) {
+    cell_ID_to_check <- unassigned_cells[i]
+    u_i <- numeric(length = n_types)                                           
+
+    # Pre-read the scoring row safely                                          
+    scores_row <- as.numeric(current_scoring_matrix[cell_ID_to_check,
+                                                    cell_type_num, drop = FALSE])
+
+    # Loop exactly over candidate types                                       
+    for (j in seq_len(n_types)) {
+      # Safe neighbor extraction (nb_cell_type is usually aligned to i=position in unassigned list)
+      nb_raw <- tryCatch(nb_cell_type[i, j][[1]], error = function(...) NULL)  
+      nb_idx <- as.integer(unlist(nb_raw, use.names = FALSE))                 
+      nb_idx <- nb_idx[!is.na(nb_idx) & nb_idx >= 1L & nb_idx <= n_cells]     
+
+      neigh_sum <- if (length(nb_idx)) {
+        sum(current_cell_prob_list[nb_idx, j, drop = TRUE], na.rm = TRUE)
+      } else 0                                                                  
+
+      # Combine score and neighbor term with beta (guard overflow)            
+      s_ij <- max(min(scores_row[j], 50), -50)
+      b_ij <- max(min(beta_mat[cell_ID_to_check, j], 50), -50)
+      u_i[j] <- exp(s_ij) * exp(b_ij * neigh_sum)
+    }
+
+    s <- sum(u_i)
+    if (!is.finite(s) || s <= 0) {                                             
+      u[cell_ID_to_check, ] <- rep(1 / n_types, n_types)
+    } else {
+      u[cell_ID_to_check, ] <- u_i / s
+    }
+  }
+
+  message("Updating cell probability done.")                                   
+  # Ensure matrix return                                                       
+  u <- as.matrix(u)
+  rownames(u) <- rownames(current_cell_prob_list)
+  colnames(u) <- colnames(current_cell_prob_list)
+  u
 }
+
 ################################################################################
 ################################################################################
 #' UpdatePriorMatrix
