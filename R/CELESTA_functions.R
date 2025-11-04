@@ -1559,33 +1559,44 @@ GetScore <- function(activation_prob_to_use, prior_info, non_NA_index) {
 #' @return the current scoring matrix containing the scores for each cell type
 #' associated with the current round for each unassigned cell
 #' @export
-CalculateScores <- function(marker_exp_prob,
-                            current_pri_matrix,
-                            current_scoring_matrix,
-                            round,
-                            unassigned_cells,
-                            cell_type_num) {
+CalculateScores <- function(marker_exp_prob, current_pri_matrix, current_scoring_matrix,
+                            round, unassigned_cells, cell_type_num) {
   print("Start calculating the scoring function.")
-  activation_prob_to_use <- marker_exp_prob[unassigned_cells, ]
 
-  for (i in 1:length(cell_type_num)) {
+  # keep 2D even for 1 row
+  activation_prob_to_use <- marker_exp_prob[unassigned_cells, , drop = FALSE]
+
+  # score per candidate type
+  for (i in seq_along(cell_type_num)) {
     non_NA_index <- which(!is.na(current_pri_matrix[i, ]))
-    prior_info <- current_pri_matrix[i, non_NA_index]
-    current_scoring_matrix[unassigned_cells, cell_type_num[i]] <- GetScore(
-      activation_prob_to_use, prior_info, non_NA_index
-    )
+
+    if (length(non_NA_index) == 0L) {
+      # --- NEW: no usable priors -> fill zeros to avoid GetScore/apply on empty
+      current_scoring_matrix[unassigned_cells, cell_type_num[i]] <- 0
+    } else {
+      prior_info <- current_pri_matrix[i, non_NA_index]
+      # ensure GetScore always sees 2D input
+      sc <- GetScore(activation_prob_to_use, prior_info, non_NA_index)
+      current_scoring_matrix[unassigned_cells, cell_type_num[i]] <- sc
+    }
   }
-  if(length(unassigned_cells)<2){
-    x <- current_scoring_matrix[unassigned_cells, cell_type_num]
-    current_scoring_matrix[unassigned_cells, cell_type_num] <- x/sum(x)
-  }else{
-    current_scoring_matrix[unassigned_cells, cell_type_num] <- t(apply(
-      current_scoring_matrix[unassigned_cells, cell_type_num],
-      1, function(x) x / sum(x)
-    ))
+
+  # --- NEW: safe row-normalization (works for 1 row / 1 col / 0 col)
+  if (length(unassigned_cells) && length(cell_type_num)) {
+    sl <- current_scoring_matrix[unassigned_cells, cell_type_num, drop = FALSE]
+    sl[is.na(sl)] <- 0
+    if (ncol(sl) > 0L) {
+      rs <- rowSums(sl, na.rm = TRUE); rs[rs == 0] <- 1
+      sl <- sweep(sl, 1L, rs, "/")
+      current_scoring_matrix[unassigned_cells, cell_type_num] <- sl
+    }
   }
-  return(current_scoring_matrix)
+
+  # ensure matrix on return
+  current_scoring_matrix <- as.matrix(current_scoring_matrix)
+  current_scoring_matrix
 }
+
 ################################################################################
 ################################################################################
 #' CalculateProbabilityDifference
